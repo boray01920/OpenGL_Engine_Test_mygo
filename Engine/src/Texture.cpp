@@ -1,4 +1,5 @@
 #include "Engine/Renderer/Texture.h"
+#include "Engine/Core/Log.h"
 
 Texture::Texture(const char* image, const char* texType, GLuint slot) {
 	type = texType;
@@ -7,11 +8,11 @@ Texture::Texture(const char* image, const char* texType, GLuint slot) {
 	stbi_set_flip_vertically_on_load(true);
 	unsigned char* bytes = stbi_load(image, &widthImg, &heightImg, &numColCh, 0);
 	if (!bytes) {
-		std::cout << "### ERROR: Failed to load the texture ###" << image <<std::endl;
+		Log::Warn("Texture", "failed to load ", image);
 		return;
 	}
 	else {
-		std::cout << "Texture loaded: " << image << std::endl;
+		Log::Dev("Texture", "loaded ", image);   // one per texture, too chatty for normal runs
 	}
 	
 	valid = true;

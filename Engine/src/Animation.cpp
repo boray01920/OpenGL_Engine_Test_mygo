@@ -1,12 +1,13 @@
 #include "Engine/Animation/Animation.h"
 #include "Engine/Renderer/Model.h"
+#include "Engine/Core/Log.h"
 
 Animation::Animation(const std::string& animationPath, Model* model) {
 	Assimp::Importer importer;
 	const aiScene* scene = importer.ReadFile(animationPath, aiProcess_Triangulate | aiProcess_LimitBoneWeights);
 
 	if (!scene || !scene->mRootNode || scene->mNumAnimations == 0) {
-		std::cout << "ERROR: Failed to load animation from => " << animationPath << "!!!!" << std::endl;
+		Log::Error("Animation", "failed to load animation from ", animationPath);
 		return;
 	}
 

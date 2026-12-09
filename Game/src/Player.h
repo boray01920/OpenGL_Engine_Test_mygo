@@ -38,6 +38,10 @@ public:
     float health    = 100.0f;
     float maxHealth = 100.0f;
 
+    // console cheats, Quake names
+    bool godMode = false;   // EntitySystem::DamagePlayer does nothing
+    bool noclip  = false;   // fly where you look, through walls, no gravity
+
     // scale: 1 = original size. Everything length-based (hull, eye, step, speeds, gravity, jump) is multiplied by it
     // so the movement feels identical, just in a bigger body.
     explicit Player(glm::vec3 feetPos = glm::vec3(0.0f), float scale = 1.0f) {
@@ -72,6 +76,17 @@ public:
         glm::vec3 fwd(camera.Orientation.x, 0.0f, camera.Orientation.z);
         fwd = (glm::length(fwd) > 1e-4f) ? glm::normalize(fwd) : glm::vec3(0.0f, 0.0f, -1.0f);
         glm::vec3 right = glm::normalize(glm::cross(fwd, glm::vec3(0.0f, 1.0f, 0.0f)));
+
+        // ---- noclip: move along the full 3D look direction, skip physics entirely ---- //
+        if (noclip) {
+            glm::vec3 move = glm::normalize(camera.Orientation) * fwdIn + right * sideIn;
+            if (jumpHeld) move.y += 1.0f;   // space = straight up
+            body.velocity = (glm::length(move) > 1e-4f) ? glm::normalize(move) * maxSpeed * 1.5f : glm::vec3(0.0f);
+            body.position += body.velocity * dt;
+            body.onGround = false;
+            UpdateCameraEffects(camera, right, dt);
+            return;
+        }
 
         glm::vec3 wish = fwd * fwdIn + right * sideIn;
         float wishLen = glm::length(wish);

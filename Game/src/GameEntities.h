@@ -18,12 +18,14 @@
 //   trigger_hurt                 brush: hurts you while you stand in it
 //   trigger_teleport             brush: moves you to the info_teleport_destination it targets
 //   func_group / func_illusionary / func_clip    brush: plain solid / look-only / invisible wall (replaces the .rules file for that brush)
-//   light                        accepted so Quake maps load, does nothing (the renderer has one global light)
+//   light                        point light with shadows (light, _color, wait, delay, style, start off, no shadows, toggled by its targetname)
+//   (the sun is not an entity: worldspawn keys _sunlight, _sunlight_color, _sun_mangle)
 
 #include "Entities.h"
 #include "WeaponDefs.h"
 
 #include <random>
+#include <sstream>
 
 inline float Rand01() {
 	static std::mt19937 rng{ std::random_device{}() };
@@ -223,6 +225,69 @@ inline void RegisterMonster(EntitySystem& sys, const std::string& name, const st
 }
 
 // ---------------------------------------------------------------------------
+// lights
+// ---------------------------------------------------------------------------
+// light styles: one letter every 0.1 s, 'a' = dark, 'm' = normal, 'z' = about double
+inline const std::string& LightStylePattern(int style) {
+	static const std::string styles[] = {
+		"m",                                                       //  0 normal
+		"mmnmmommommnonmmonqnmmo",                                 //  1 flicker
+		"abcdefghijklmnopqrstuvwxyzyxwvutsrqponmlkjihgfedcba",     //  2 slow strong pulse
+		"mmmmmaaaaammmmmaaaaaabcdefgabcdefg",                      //  3 candle
+		"mamamamamama",                                            //  4 fast strobe
+		"jklmnopqrstuvwxyzyxwvutsrqponmlkj",                       //  5 gentle pulse
+		"nmonqnmomnmomomno",                                       //  6 flicker 2
+		"mmmaaaabcdefgmmmmaaaammmaamm",                            //  7 candle 2
+		"mmmaaammmaaammmabcdefaaaammmmabcdefmmmaaaa",              //  8 candle 3
+		"aaaaaaaazzzzzzzz",                                        //  9 slow strobe
+		"mmamammmmammamamaaamammma",                               // 10 fluorescent flicker
+		"abcdefghijklmnopqrrqponmlkjihgfedcba",                    // 11 slow pulse, not to black
+	};
+	return styles[(style >= 0 && style < 12) ? style : 0];
+}
+
+//   light 300 = brightness 300/255 at the centre, and (falloff linear) it reaches 0 at 300 units
+//   wait      = falloff speed, 2 = reaches half as far
+//   delay     = falloff: 0 linear, 1 inverse, 2 inverse square, 3 none (ericw-tools numbers)
+inline void SpawnLight(Entity& e) {
+	EntitySystem& s = *e.sys;
+	const float U = s.unitsPerMeter;
+	float value = e.FieldF("light", 300.0f);
+	float wait  = std::max(e.FieldF("wait", 1.0f), 0.01f);
+	int   delay = std::clamp(e.FieldI("delay", 0), 0, 3);
+
+	e.hasLight = true;
+	e.light.falloff = (LightFalloff)delay;
+	// linear / none: gone at 'light' units. inverse ones: 'light' brightness at 128 units (like ericw-tools)
+	bool inverse = e.light.falloff == LightFalloff::Inverse || e.light.falloff == LightFalloff::InverseSq;
+	e.light.range = (inverse ? 128.0f : std::fabs(value)) / wait / U;
+	e.scratch = ParseColor(e.Field("_color", "255 255 255")) * (value / 255.0f);   // colour at full style brightness
+	e.light.color = e.scratch;
+	// inverse ones never reach 0: stop where they are down to 2% (also how far their shadow reaches)
+	float b = std::max({ std::fabs(e.scratch.r), std::fabs(e.scratch.g), std::fabs(e.scratch.b), 0.01f });
+	if (e.light.falloff == LightFalloff::Inverse)   e.light.reach = std::min(e.light.range * std::max(1.0f, 50.0f * b), 256.0f);
+	if (e.light.falloff == LightFalloff::InverseSq) e.light.reach = std::min(e.light.range * std::max(1.0f, std::sqrt(50.0f * b)), 256.0f);
+	int flags = e.FieldI("spawnflags", 0);
+	e.lightOn = (flags & 1) == 0;        // flag 1 = start off
+	e.lightShadows = (flags & 2) == 0;   // flag 2 = no shadows
+
+	// Quake: a light with a targetname is switched on/off by whatever fires it
+	e.use = [](Entity& self, Entity*) { self.lightOn = !self.lightOn; };
+
+	// animated styles. style 0 never changes, so it does not need to think
+	int style = e.FieldI("style", 0);
+	if (style == 0) return;
+	const std::string pattern = LightStylePattern(style);
+	e.nextThink = s.time + 0.0001f;
+	e.think = [pattern](Entity& self) {
+		EntitySystem& s = *self.sys;
+		self.nextThink = s.time + 0.0001f;   // every frame
+		char c = pattern[(size_t)(s.time * 10.0f) % pattern.size()];
+		self.light.color = self.scratch * ((c - 'a') / 12.0f);   // 'm' = 12 = normal
+	};
+}
+
+// ---------------------------------------------------------------------------
 // the registry
 // ---------------------------------------------------------------------------
 inline void RegisterGameEntities(EntitySystem& sys, float playerScale) {
@@ -244,9 +309,18 @@ inline void RegisterGameEntities(EntitySystem& sys, float playerScale) {
 		sys.Register(c);
 
 		EntityClass l;
-		l.name = "light"; l.title = "Light (not used by the game yet)";
+		l.name = "light"; l.title = "Point light";
 		l.halfMapUnits = glm::vec3(8.0f); l.color = glm::vec3(255, 255, 120); l.drawn = false;
-		l.keys = { { "light", "integer", "300", "Brightness" }, { "_color", "string", "1 1 1", "Color" } };
+		l.keys = {
+			{ "targetname", "target_source", "",            "Name (firing it switches the light on/off)" },
+			{ "light",      "integer",       "300",         "Brightness, also the reach in units (linear falloff)" },
+			{ "_color",     "color255",      "255 255 255", "Color" },
+			{ "wait",       "float",         "1",           "Falloff speed, 2 = reaches half as far" },
+			{ "delay",      "integer",       "0",           "Falloff: 0 linear, 1 inverse, 2 inverse square, 3 none" },
+			{ "style",      "integer",       "0",           "0 normal, 1 flicker, 2 slow pulse, 3 candle, 4 fast strobe, 5 gentle pulse, 6 flicker 2, 7 candle 2, 8 candle 3, 9 slow strobe, 10 fluorescent, 11 slow pulse" },
+		};
+		l.flags = { { 1, "Start off" }, { 2, "No shadows (shines through walls, cheaper)" } };
+		l.spawn = SpawnLight;
 		sys.Register(l);
 	}
 
@@ -257,6 +331,8 @@ inline void RegisterGameEntities(EntitySystem& sys, float playerScale) {
 	RegisterMonster(sys, "monster_grunt",   "Grunt (melee)",     glm::vec3(190, 60, 50),
 		glm::vec3(20, 20, 58), { 60.0f,  9.0f, 60.0f,  2.6f, 12.0f, 0.9f, 1.0f, false });
 	RegisterMonster(sys, "monster_soldier", "Soldier (hitscan)", glm::vec3(80, 160, 70),
+		glm::vec3(20, 20, 58), { 30.0f,  5.0f, 70.0f, 50.0f,  6.0f, 1.3f, 0.55f, true });
+	RegisterMonster(sys, "monster_test_prop", "Prop (melee)", glm::vec3(80, 160, 70),
 		glm::vec3(20, 20, 58), { 30.0f,  5.0f, 70.0f, 50.0f,  6.0f, 1.3f, 0.55f, true });
 
 	// ---- triggers ---- //

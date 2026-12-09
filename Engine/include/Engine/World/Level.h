@@ -59,6 +59,8 @@ struct LevelObject {
 	bool Collides() const { return type == ObjectType::Solid || type == ObjectType::Clip; }
 	bool Visible()  const { return type == ObjectType::Solid || type == ObjectType::Decor; }
 	bool IsBox()    const { return meshes.empty(); }
+	// Quake: textures called sky* are the sky. The sun shines through them (they cast no shadows)
+	bool IsSky()    const { return material.size() >= 3 && std::tolower((unsigned char)material[0]) == 's' && std::tolower((unsigned char)material[1]) == 'k' && std::tolower((unsigned char)material[2]) == 'y'; }
 };
 
 class Level {
@@ -70,7 +72,7 @@ public:
 	// Textures are found through the .mtl, relative to that same folder (map_<number>/textures/...).
 	bool LoadLevel(int number, glm::vec3 position = glm::vec3(0.0f), float scale = 1.0f / 32.0f) {
 		std::string obj = Paths::MapFile(number, ".obj");
-		if (obj.empty()) { std::cout << "Level: no .obj found for map_" << number << std::endl; return false; }
+		if (obj.empty()) { Log::Error("Level", "no .obj found for map_", number); return false; }
 		LoadMap(obj.c_str(), position, scale);
 		std::string rules = Paths::MapFile(number, ".rules");
 		if (!rules.empty()) LoadRules(rules.c_str());
@@ -128,7 +130,7 @@ public:
 			o.exactBox = boxVol < 1e-9f || std::fabs(vol) >= boxVol * 0.995f;
 			if (o.exactBox) { o.tris.clear(); o.tris.shrink_to_fit(); }
 		}
-		std::cout << "Level: loaded " << objects.size() << " objects from " << file << std::endl;
+		Log::Info("Level", "loaded ", objects.size(), " objects from ", file);
 		ApplyRules();
 	}
 
@@ -148,7 +150,7 @@ public:
 
 	bool LoadRules(const char* file) {
 		std::ifstream in(file);
-		if (!in) { std::cout << "Level: no rules file '" << file << "' (using defaults)" << std::endl; return false; }
+		if (!in) { Log::Info("Level", "no rules file '", file, "' (using defaults)"); return false; }
 		std::string line;
 		while (std::getline(in, line)) {
 			size_t hash = line.find('#');
@@ -202,13 +204,39 @@ public:
 		}
 	}
 
+	// Shadow passes (Shadows.h): everything drawn, except the sky
+	void DrawShadowCasters(Shader& shader, Camera& camera) {
+		for (LevelObject& o : objects) {
+			if (!o.Visible() || o.IsSky()) continue;
+			if (o.IsBox()) {
+				if (!boxMesh) boxMesh = std::make_unique<Mesh>(MakeBoxMesh(glm::vec4(1.0f)));
+				glFrontFace(GL_CCW);
+				boxMesh->Draw(shader, camera, glm::translate(glm::mat4(1.0f), o.bounds.Center()) * glm::scale(glm::mat4(1.0f), o.bounds.Size()));
+			}
+			else for (size_t i : o.meshes) map->DrawMesh(i, shader, camera);
+		}
+	}
+
+	// box around everything that is drawn (false = nothing is)
+	bool VisibleBounds(glm::vec3& mn, glm::vec3& mx) const {
+		mn = glm::vec3(1e30f); mx = glm::vec3(-1e30f);
+		for (const LevelObject& o : objects) {
+			if (!o.Visible()) continue;
+			mn = glm::min(mn, o.bounds.min);
+			mx = glm::max(mx, o.bounds.max);
+		}
+		return mn.x <= mx.x;
+	}
+
+	// one line per object, developer mode only (hundreds of lines on a real map)
 	void PrintObjects() const {
+		if (!Log::Developer()) return;
 		static const char* names[] = { "solid", "decor", "clip", "trigger" };
 		for (const LevelObject& o : objects)
-			std::cout << "  " << o.name << "  [" << names[(int)o.type] << "]  material=" << o.material
-			          << "  min(" << o.bounds.min.x << "," << o.bounds.min.y << "," << o.bounds.min.z << ")"
-			          << " max(" << o.bounds.max.x << "," << o.bounds.max.y << "," << o.bounds.max.z << ")"
-			          << (o.exactBox ? "" : "  [triangles]") << "\n";
+			Log::Dev("Level", o.name, "  [", names[(int)o.type], "]  material=", o.material,
+			         "  min(", o.bounds.min.x, ",", o.bounds.min.y, ",", o.bounds.min.z, ")",
+			         " max(", o.bounds.max.x, ",", o.bounds.max.y, ",", o.bounds.max.z, ")",
+			         o.exactBox ? "" : "  [triangles]");
 	}
 
 private:
@@ -216,7 +244,7 @@ private:
 	std::unique_ptr<Mesh>  boxMesh;
 	std::map<std::string, ObjectType> nameRules, materialRules;
 
-	static void Warn(const std::string& line) { std::cout << "Level: bad rule line: " << line << std::endl; }
+	static void Warn(const std::string& line) { Log::Warn("Level", "bad rule line: ", line); }
 
 	void ApplyRules() {
 		for (LevelObject& o : objects) {

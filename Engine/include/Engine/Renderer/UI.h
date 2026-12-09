@@ -82,8 +82,10 @@ public:
 	// input state
 	glm::vec2 mouse{ 0.0f };
 	bool mouseDown = false;
-	bool mousePressed = false;          
+	bool mousePressed = false;
 	bool KeyPressed(int glfwKey) const;
+	// true = KeyPressed / clicks report nothing (set while the ~ console is open, so typing "w" does not move the menu)
+	bool blockInput = false;
 
 	int Width() const  { return vw; }
 	int Height() const { return vh; }

@@ -1,5 +1,6 @@
 #include "Engine/Renderer/UI.h"
 #include "Engine/Renderer/shaderClass.h"
+#include "Engine/Core/Log.h"
 #include <font8x8_basic.h> //shitfont
 #include <stb/stb_image.h>
 #include <glm/gtc/type_ptr.hpp>
@@ -56,7 +57,7 @@ static GLuint Compile(GLenum type, const char* src) {
 	glShaderSource(s, 1, &src, nullptr);
 	glCompileShader(s);
 	GLint ok; glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
-	if (!ok) { char log[512]; glGetShaderInfoLog(s, 512, nullptr, log); std::cout << "UI shader compile failed:\n" << log << std::endl; }
+	if (!ok) { char log[512]; glGetShaderInfoLog(s, 512, nullptr, log); Log::Error("UI", "shader compile failed:\n", log); }
 	return s;
 }
 
@@ -69,7 +70,7 @@ bool UI::Init(int virtualW, int virtualH) {
 	glAttachShader(program, v); glAttachShader(program, f);
 	glLinkProgram(program);
 	GLint ok; glGetProgramiv(program, GL_LINK_STATUS, &ok);
-	if (!ok) { char log[512]; glGetProgramInfoLog(program, 512, nullptr, log); std::cout << "UI program link failed:\n" << log << std::endl; return false; }
+	if (!ok) { char log[512]; glGetProgramInfoLog(program, 512, nullptr, log); Log::Error("UI", "program link failed:\n", log); return false; }
 	glDeleteShader(v); glDeleteShader(f);
 	locScreen = glGetUniformLocation(program, "screen");
 	locTex    = glGetUniformLocation(program, "atlas");
@@ -132,7 +133,7 @@ void UI::Begin(GLFWwindow* window, float deltaTime) {
 	glfwGetWindowSize(window, &ww, &wh);
 	if (ww > 0 && wh > 0) mouse = glm::vec2((float)mx * vw / ww, (float)my * vh / wh);
 	bool down = glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
-	mousePressed = down && !mousePrev;
+	mousePressed = down && !mousePrev && !blockInput;
 	mouseDown = down;
 	mousePrev = down;
 
@@ -193,7 +194,8 @@ void UI::End() {
 }
 
 bool UI::KeyPressed(int k) const {
-	return k >= 0 && k < NKEYS && keyNow[k] && !keyPrev[k];
+	// key states keep updating while blocked, so nothing "fires" late when the block goes away
+	return !blockInput && k >= 0 && k < NKEYS && keyNow[k] && !keyPrev[k];
 }
 
 // ---------------------------------------------------------------- primitives
@@ -241,7 +243,7 @@ UI::Image UI::LoadImage(const std::string& path) {
 	int n = 0;
 	stbi_set_flip_vertically_on_load(false);
 	unsigned char* data = stbi_load(path.c_str(), &img.w, &img.h, &n, 4);
-	if (!data) { std::cout << "UI: could not load image: " << path << std::endl; return Image(); }
+	if (!data) { Log::Warn("UI", "could not load image: ", path); return Image(); }
 	glGenTextures(1, &img.id);
 	glBindTexture(GL_TEXTURE_2D, img.id);
 	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);

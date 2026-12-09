@@ -1,4 +1,5 @@
 #include "Engine/Renderer/Model.h"
+#include "Engine/Core/Log.h"
 #include <algorithm>
 
 Model::Model(const char* file) {
@@ -6,7 +7,7 @@ Model::Model(const char* file) {
 	const aiScene* scene = importer.ReadFile(file, aiProcess_Triangulate | aiProcess_GenSmoothNormals | aiProcess_LimitBoneWeights | aiProcess_JoinIdenticalVertices);
 
 	if (!scene || scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE || !scene->mRootNode) {
-		std::cout << "ERROR: Assmp failed to load the model:" << importer.GetErrorString() << "---"<< std::endl;
+		Log::Error("Model", "assimp failed to load '", file, "': ", importer.GetErrorString());
 			return;
 	}
 
@@ -191,7 +192,7 @@ std::vector<Texture> Model::loadMaterialTextures(aiMaterial* mat, aiTextureType 
 		mat->GetTexture(type, i, &str);
 
 		std::string rel = str.C_Str();
-		if (!rel.empty() && rel[0] == '*') { std::cout << "WARNING: embedded textures are not supported (" << rel << ")" << std::endl; continue; }
+		if (!rel.empty() && rel[0] == '*') { Log::Warn("Model", "embedded textures are not supported (", rel, ")"); continue; }
 
 		// glTF uris are percentencoded
 		std::string decoded;

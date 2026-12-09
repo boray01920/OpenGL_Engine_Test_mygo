@@ -28,7 +28,7 @@ public:
 
 	Audio() {
 		ready = ma_engine_init(nullptr, &engine) == MA_SUCCESS;
-		if (!ready) std::cout << "Audio: could not start the audio engine, running silent" << std::endl;
+		if (!ready) Log::Warn("Audio", "could not start the audio engine, running silent");
 	}
 	~Audio() {
 		if (!ready) return;
@@ -46,7 +46,7 @@ public:
 		ma_sound s;
 		if (ma_sound_init_from_file(&engine, FullPath(file).c_str(), MA_SOUND_FLAG_DECODE, nullptr, nullptr, &s) == MA_SUCCESS)
 			ma_sound_uninit(&s);
-		else std::cout << "Audio: could not load '" << file << "'" << std::endl;
+		else Log::Warn("Audio", "could not load '", file, "'");
 	}
 
 	void Play(const std::string& file, float volume = 1.0f, float maxSeconds = 0.0f) {
@@ -57,7 +57,7 @@ public:
 		Voice v;
 		v.sound = std::make_unique<Holder>();
 		if (ma_sound_init_from_file(&engine, FullPath(file).c_str(), MA_SOUND_FLAG_DECODE, nullptr, nullptr, &v.sound->s) != MA_SUCCESS) {
-			std::cout << "Audio: could not play '" << file << "'" << std::endl;
+			Log::Warn("Audio", "could not play '", file, "'");
 			return;
 		}
 		ma_sound_set_volume(&v.sound->s, volume * sfxVolume);
@@ -75,7 +75,7 @@ public:
 		StopMusic();
 		music = std::make_unique<Holder>();
 		if (ma_sound_init_from_file(&engine, FullPath(file).c_str(), MA_SOUND_FLAG_STREAM, nullptr, nullptr, &music->s) != MA_SUCCESS) {
-			std::cout << "Audio: could not load music '" << file << "'" << std::endl;
+			Log::Warn("Audio", "could not load music '", file, "'");
 			music.reset();
 			return;
 		}

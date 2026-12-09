@@ -16,7 +16,7 @@
 
 #include "Weapons.h"
 
-enum WeaponId { WEAPON_AXE = 0, WEAPON_SHOTGUN, WEAPON_NAILGUN, WEAPON_COUNT };
+enum WeaponId { WEAPON_AXE = 0, WEAPON_SHOTGUN, WEAPON_NAILGUN, WEAPON_RL, WEAPON_COUNT }; //keep the WEAPON_COUNT last
 
 
 // ---------------- fire functions ---------------- //
@@ -33,6 +33,10 @@ inline void W_Fire_Shotgun(WeaponSystem& w) {
 
 inline void W_Fire_Nailgun(WeaponSystem& w) {
 	w.Hitscan(9.0f, 128.0f);
+}
+
+inline void W_Fire_RocketLauncher(WeaponSystem& w) {
+	
 }
 
 
@@ -79,13 +83,27 @@ inline void RegisterWeapons(WeaponSystem& w) {
 		/*fireSound*/ "s_weapons/famas.mp3",
 		/*fireSoundMax*/ 0.11f		// cut the clip after 0.2 s so rapid fire stays tight, 0 = full file
 	});
+
+	w.AddWeapon({
+		WEAPON_RL, "Rocket Launcher",
+		/*slot*/ 		4,
+		/*ammoType*/ 	AMMO_ROCKETS,
+		/*ammoPerShot*/ 1,
+		/*refire*/ 		1.0f,
+		W_Fire_RocketLauncher,
+		/*vmOffset*/ { 0.25f, -0.2f, 0.6f }, /*vmSize*/ { 0.09f, 0.09f, 0.7f }, /*vmColor*/ { 0.5f, 0.5f, 0.15f, 1.0f },
+		/*kick*/ 	0.8f,
+		/*vmModel*/ "weapons/rocketlauncher/rocketlauncher.obj",
+		/*vmModelScale*/ 1.0f,
+		/*vmModelRotation*/ { 0.5f, 0.0f, 0.0f },
+		/*fireSound*/ "s_weapons/rocketlauncher.mp3",
+		/*fireSoundMax*/ 0.11f		// cut the clip after 0.2 s so rapid fire stays tight, 0 = full file
+	});
 }
 
 // what you get on spawn, freeloader you are
 inline void GiveStartingLoadout(WeaponSystem& w) {
 	w.Give(WEAPON_AXE);
-	w.Give(WEAPON_SHOTGUN);
-	w.Give(WEAPON_NAILGUN);
 	w.GiveAmmo(AMMO_SHELLS, 25);
 	w.Select(WEAPON_SHOTGUN);
 	w.GiveAmmo(AMMO_NAILS, 100);

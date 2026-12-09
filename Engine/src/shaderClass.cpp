@@ -1,4 +1,5 @@
 #include "Engine/Renderer/shaderClass.h"
+#include "Engine/Core/Log.h"
 #include <stdexcept>
 
 std::string get_file_contents(const char* filename) {
@@ -13,7 +14,7 @@ std::string get_file_contents(const char* filename) {
 		in.close();
 		return(contents);
 	}
-	std::cout << "ERROR: could not open file: " << filename << std::endl;
+	Log::Error("Shader", "could not open file: ", filename);
 	throw std::runtime_error(std::string("could not open file: ") + filename);
 }
 
@@ -33,10 +34,10 @@ Shader::Shader(const char* vertexFile, const char* fragmentFile) {
 	glGetShaderiv(vertexShader, GL_COMPILE_STATUS, &success);
 	if (!success) {
 		glGetShaderInfoLog(vertexShader, 512, NULL, infoLog);
-		std::cout << "VERTEX SHADER COMPILATION FAILED\n" << infoLog << std::endl;
+		Log::Error("Shader", "VERTEX SHADER COMPILATION FAILED (", vertexFile, ")\n", infoLog);
 	}
 	else {
-		std::cout << "VERTEX SHADER COMPILATION SUCCESSFUL\n" << std::endl;
+		Log::Dev("Shader", "compiled ", vertexFile);
 	}
 
 	GLuint fragmentShader = glCreateShader(GL_FRAGMENT_SHADER);
@@ -45,10 +46,10 @@ Shader::Shader(const char* vertexFile, const char* fragmentFile) {
 	glGetShaderiv(fragmentShader, GL_COMPILE_STATUS, &success);
 	if (!success) {
 		glGetShaderInfoLog(fragmentShader, 512, NULL, infoLog);
-		std::cout << "FRAGMENT SHADER COMPILATION FAILED\n" << infoLog << std::endl;
+		Log::Error("Shader", "FRAGMENT SHADER COMPILATION FAILED (", fragmentFile, ")\n", infoLog);
 	}
 	else {
-		std::cout << "FRAGMENT SHADER COMPILATION SUCCESSFUL\n" << std::endl;
+		Log::Dev("Shader", "compiled ", fragmentFile);
 	}
 
 	ID = glCreateProgram();
@@ -58,10 +59,10 @@ Shader::Shader(const char* vertexFile, const char* fragmentFile) {
 	glGetProgramiv(ID, GL_LINK_STATUS, &success);
 	if (!success) {
 		glGetProgramInfoLog(ID, 512, NULL, infoLog);
-		std::cout << "SHADER PROGRAM LINKING FAILED\n" << infoLog << std::endl;
+		Log::Error("Shader", "SHADER PROGRAM LINKING FAILED (", vertexFile, " + ", fragmentFile, ")\n", infoLog);
 	}
 	else {
-		std::cout << "SHADER PROGRAM LINKING SUCCESSFUL\n" << std::endl;
+		Log::Dev("Shader", "linked ", vertexFile, " + ", fragmentFile);
 	}
 
 	glDeleteShader(vertexShader);	                                               //delete the now useles Vertex and Shader objects

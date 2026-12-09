@@ -40,7 +40,7 @@
 
 						// ---- ammo types ---- //
 // AMMO_COUNT must stay LAST, it sizes the ammo arrays. New types go above it.
-enum AmmoType { AMMO_NONE = -1, AMMO_SHELLS = 0, AMMO_NAILS, AMMO_COUNT };
+enum AmmoType { AMMO_NONE = -1, AMMO_SHELLS = 0, AMMO_NAILS,  AMMO_ROCKETS, AMMO_COUNT };
 
 // What a shot did. The game decides what to do with it (puff, sound, damage an entity...).
 enum class ImpactType { Bullet, Melee };
@@ -169,7 +169,7 @@ public:
 	}
 
 	// Enables mouse wheel switching. Call once after creating the window.
-	// (Uses GLFW's single scroll callback, so if you add your own later, call weapons.OnScroll(dy) from it instead.)
+	// (Uses GLFW's single scroll callback)
 	void BindScroll(GLFWwindow* window) {
 		scrollTarget() = this;
 		glfwSetScrollCallback(window, [](GLFWwindow*, double, double dy) { if (scrollTarget()) scrollTarget()->OnScroll(dy); });
@@ -293,7 +293,7 @@ private:
 			std::string path = (Paths::Root() / "assets" / "models" / d.vmModel).generic_string();
 			auto m = std::make_unique<Model>(path.c_str());
 			if (m->MeshCount() > 0) viewModels[d.id] = std::move(m);
-			else std::cout << "Weapons: could not load view model '" << path << "', using the box" << std::endl;
+			else Log::Warn("Weapons", "could not load view model '", path, "', using the box");
 		}
 		auto it = viewModels.find(d.id);
 		return it == viewModels.end() ? nullptr : it->second.get();

@@ -9,6 +9,8 @@
 #include "GameEntities.h"
 #include "Engine/Audio/Audio.h"
 #include "Engine/Renderer/UI.h"
+#include "Engine/Renderer/Shadows.h"
+#include "Engine/Renderer/Console.h"
 
 #define PI 3.1415926535897
 
@@ -22,8 +24,11 @@ const float NEAR_PLANE = 0.05f * PLAYER_SCALE;
 const float FAR_PLANE  = 5000.0f;
 
 
-int main() {
+int main(int argc, char** argv) {
 
+	Log::Init(argc, argv);   // bin/elephant.log + crash handlers
+	// Run with -developer for the chatty stuff
+	glfwSetErrorCallback([](int code, const char* text) { Log::Error("GLFW", text, " (code ", code, ")"); });
 	glfwInit();
 
 	// GLFW version, 3.3
@@ -33,26 +38,31 @@ int main() {
 
 	GLFWwindow* window = glfwCreateWindow(width, height, "Quake Pro", NULL, NULL);
 	if (window == NULL) {
-		std::cout << "Failed to create GLFW window" << std::endl;
+		Log::Error("Main", "failed to create the GLFW window");
 		glfwTerminate();
+		Log::Shutdown();
 		return -1;
 	}
 
-	glfwMakeContextCurrent(window); 
-	gladLoadGL(); 
+	glfwMakeContextCurrent(window);
+	gladLoadGL();
+// gets the GPU / computer information for evil purposes
+	Log::Info("GL", (const char*)glGetString(GL_RENDERER), ", OpenGL ", (const char*)glGetString(GL_VERSION));
 
 	glViewport(0, 0, width, height); // x:0, y:0 to x:800, y:800
 
 	Shader shaderProgram(Paths::Shader("default.vert").c_str(), Paths::Shader("default.frag").c_str());
 	Shader lightShader(Paths::Shader("light.vert").c_str(), Paths::Shader("light.frag").c_str());
 
-	glm::vec3 lightPos = glm::vec3(2.0f, 10.0f, 2.0f);
-	glm::vec4 lightColor = glm::vec4(1.0f, 1.0f, 1.0f, 1.0f);
-	glm::mat4 lightModel = glm::translate(glm::mat4(1.0f), lightPos);
+	// the old single light. Only used when the map has no light entities, so maps without lights still look the same
+	PointLight fallbackLight;
+	fallbackLight.position = glm::vec3(2.0f, 10.0f, 2.0f);
+	fallbackLight.color = glm::vec3(1.0f);
+	fallbackLight.range = 1e6f;
+	fallbackLight.falloff = LightFalloff::None;
+	std::vector<PointLight> frameLights;
 
 	shaderProgram.Activate();
-	glUniform4f(glGetUniformLocation(shaderProgram.ID, "lightColor"), lightColor.x, lightColor.y, lightColor.z, lightColor.w);
-	glUniform3f(glGetUniformLocation(shaderProgram.ID, "lightPos"), lightPos.x, lightPos.y, lightPos.z);
 
 	glEnable(GL_DEPTH_TEST);
 	
@@ -65,7 +75,6 @@ int main() {
 	camera.movementEnabled = false;
 
 						// ---------------- level ---------------- //
-	// maptest.obj 
 	// Quake units (32 units = 1 m). 
 	// floor slab top is at y=176 -> 5.5 m, so shift down to put it at y=0.
 	Level level;
@@ -75,27 +84,32 @@ int main() {
 	level.LoadLevel(levelNumber, levelOffset, levelScale);   // loads the .obj and its .rules (edit the text file to change object types, no rebuild needed))
 
 						// ---------------- entities ---------------- //
-	// The entities come from the .map file TrenchBroom saves (the .obj export has no point entities).
+	// The entities come from the .map
 	// Save it next to the .obj: assets/maps/map_<number>/<anything>.map
 	// This must run BEFORE BuildPhysics: brush entities (triggers...) change what their level objects are.
 	EntitySystem ents;
 	RegisterGameEntities(ents, PLAYER_SCALE);
-	ents.WriteFGD((Paths::Root() / "assets" / "elephant.fgd").generic_string());   // load this in TrenchBroom, see GameEntities.h
+	ents.WriteFGD((Paths::Root() / "assets" / "elephant.fgd").generic_string());   // see GameEntities.h
 	std::string mapFile = Paths::MapFile(levelNumber, ".map");
 	if (!mapFile.empty()) ents.LoadMap(mapFile, level, levelOffset, levelScale);
-	else std::cout << "Entities: no .map file in map_" << levelNumber << ", no entities (using the hardcoded spawn point)" << std::endl;
-	level.PrintObjects();
+	else Log::Warn("Entities", "no .map file in map_", levelNumber, ", no entities (using the hardcoded spawn point)");
+	level.PrintObjects();   // developer mode only
 
 	PhysicsWorld world;
 	level.BuildPhysics(world);
 
-						// ------- Harcoded data for spawning the player ------- //
-	// 
-	// y = -6.0 is the perfect for spawning on the ground at y:0 value of trenchbroom
-	// I keep it at -5.1 so you can feel the spawning jump but anything above this should instantly spawn the player with no visible effect
-	// Every level will use this spawnpoint and the maps will be made accordingly to this spawnpoint...
-	// That is until i figure out entities in trenchbroom
-	// Now the map can say it: an info_player_start entity overrides this, the hardcoded point is only the fallback.
+						// ---------------- lighting ---------------- //
+// The sun comes from worldspawn (_sunlight...)
+	ShadowMaps shadows;
+	shadows.Init();
+	auto drawCasters = [&](Shader& s, Camera& c) { level.DrawShadowCasters(s, c); };
+	SunLight sun = ents.GetSun();
+	glm::vec3 levelMin, levelMax;
+	if (sun.enabled && level.VisibleBounds(levelMin, levelMax)) shadows.BakeSun(sun, levelMin, levelMax, drawCasters);
+	bool firstLightFrame = true;
+
+
+						// ---------------- player start ---------------- //	
 	glm::vec3 spawnPoint(0.0f, -5.1f, -10.0f);
 	camera.Orientation = glm::vec3(0.0f, 0.0f, -1.0f);
 	if (Entity* start = ents.FindByClass("info_player_start")) {
@@ -120,7 +134,7 @@ int main() {
 	weapons.onImpact = [&](const Impact& i) { impacts.Add(i); ents.OnImpact(i); };   // shots hurt whatever entity they hit
 	weapons.traceEntities = [&](const glm::vec3& o, const glm::vec3& d, RayHit& h) { ents.TraceEntities(o, d, h); };
 
-	// the entity system needs to reach the game
+	// the entity system
 	ents.player = &player; ents.physics = &world; ents.level = &level; ents.camera = &camera; ents.weapons = &weapons;
 	ents.onSound = [&](const std::string& file, float vol) { audio.Play(file, vol); };
 	if (ents.worldFields.count("music")) audio.PlayMusic(ents.worldFields["music"]);   // worldspawn "music" key
@@ -137,10 +151,38 @@ int main() {
 	float fps = 0.0f;
 
 	float lastFrame = 0.0f;
+	float fov = 60.0f;
 
+						// ---------------- console ---------------- //
+//see console.h
+	Console console;
+	console.Init(window);
+	console.Var("fov", &fov, "field of view in degrees");
+	console.Var("sensitivity", &camera.sensitivity, "mouse look speed");
+	console.Command("god", "toggle invulnerability", [&](const Console::Args&) {
+		player.godMode = !player.godMode;
+		Log::Print("godmode ", player.godMode ? "ON" : "OFF");
+	});
+	console.Command("noclip", "toggle flying through walls", [&](const Console::Args&) {
+		player.noclip = !player.noclip;
+		Log::Print("noclip ", player.noclip ? "ON" : "OFF");
+	});
+	console.Command("kill", "suicide, restarts the level", [&](const Console::Args&) { player.health = 0.0f; });
+	console.Command("give", "give all | weapons | ammo | health (Quake's impulse 9 = give all)", [&](const Console::Args& a) {
+		std::string what = a.size() > 1 ? a[1] : "all";
+		bool all = what == "all";
+		if (!all && what != "weapons" && what != "ammo" && what != "health") { Log::Print("usage: give all | weapons | ammo | health"); return; }
+		if (all || what == "weapons") for (const WeaponDef& d : weapons.defs) weapons.Give(d.id);
+		if (all || what == "ammo")    for (int t = 0; t < AMMO_COUNT; t++) weapons.ammo[t] = weapons.maxAmmo[t];
+		if (all || what == "health")  player.health = player.maxHealth;
+		Log::Print("gave ", what);
+	});
+
+	Log::Info("Main", "startup done, entering the main loop");
 	while (!glfwWindowShouldClose(window)) {
+		Log::NextFrame();   // log lines say which frame they came from
 
-		glClearColor(0.54f, 0.84f, 0.89f, 1.0f); //sky color rgb(139, 215, 228)
+		glClearColor(0.54f, 0.84f, 0.89f, 1.0f); //sky color rgb(139, 215, 228) // It is not a skybox though
 		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
 
@@ -149,24 +191,30 @@ int main() {
 		lastFrame = currentFrame;
 		deltaTime = std::min(deltaTime, 0.05f);
 
+		ui.blockInput = console.open;   // menus ignore keys while typing in the console
 		ui.Begin(window, deltaTime);
 		fps = glm::mix(fps, 1.0f / std::max(deltaTime, 0.0001f), 0.05f);
 
-		if (ui.KeyPressed(GLFW_KEY_ESCAPE)) {
+		if (ui.KeyPressed(GLFW_KEY_ESCAPE) && !console.escapeUsed) {
 			if (state == GameState::Playing)     state = GameState::Paused;
 			else if (state == GameState::Paused) state = GameState::Playing;
 		}
+		console.escapeUsed = false;
 
-		// ---- input + physics (frozen while a menu is up) ---- //
-		if (state == GameState::Playing) {
+		// ---- input + physics ---- //
+		if (state == GameState::Playing && !console.open) {
 			camera.Inputs(window);   // mouse look only
 			player.Update(window, camera, world, deltaTime);
 			weapons.Update(window, camera, world, deltaTime);   // after the player so the camera is in its final position
 			ents.Update(deltaTime);                             // after the weapons so this frame's shots already landed
 			impacts.Update(deltaTime);
+		}
 
-			// dead: Quake reloads the level. Same here, entities respawn and you start over.
+		// dead: Quake reloads the level. Same here, entities respawn and you start over.
+		// Outside the block above so "kill" in the console works right away.
+		if (state == GameState::Playing) {
 			if (player.health <= 0.0f) {
+				Log::Info("Game", "player died, restarting the level");
 				ents.Restart();
 				player.health = player.maxHealth;
 				player.Teleport(spawnPoint);
@@ -178,7 +226,22 @@ int main() {
 
 		shaderProgram.Activate();
 		
-		camera.updateMatrix(60.0f, NEAR_PLANE, FAR_PLANE);
+		camera.updateMatrix(fov, NEAR_PLANE, FAR_PLANE);   // fov: console variable
+
+		// ---- light entities---- //
+		frameLights.clear();
+		if (ents.CollectLights(frameLights) > 0 || sun.enabled) {
+			SelectLights(frameLights, camera.Position);
+			// new shadows cost 6 level draws each: all at once on the first frame, then a few per frame
+			shadows.Update(frameLights, drawCasters, firstLightFrame ? MAX_LIGHTS : 6);
+			firstLightFrame = false;
+			shaderProgram.Activate();
+			float ambient = ents.WorldF("_minlight", 25.0f) / 255.0f;
+			float angleScale = ents.WorldF("_anglescale", 0.5f);
+			UploadLights(shaderProgram, frameLights, sun, ambient, angleScale);
+		}
+		else UploadLights(shaderProgram, { fallbackLight }, SunLight(), 0.20f, 1.0f);   // 0.20 ambient + plain lambert, like before
+		shadows.Bind(shaderProgram);
 
 		level.Draw(shaderProgram, camera);
 		ents.Draw(shaderProgram, camera);
@@ -220,6 +283,7 @@ int main() {
 				if (pick == 2) glfwSetWindowShouldClose(window, GLFW_TRUE);
 			}
 		}
+		console.Draw(ui, deltaTime);   // over everything else
 		ui.End();
 
 		glfwSwapBuffers(window);
@@ -228,11 +292,13 @@ int main() {
 
 
 	ui.Delete();
+	shadows.Delete();
 	shaderProgram.Delete();
 
 
 	glfwDestroyWindow(window);
 	glfwTerminate();
+	Log::Shutdown();   // totals + hidden repeat counts
 	return 0;
 
 }

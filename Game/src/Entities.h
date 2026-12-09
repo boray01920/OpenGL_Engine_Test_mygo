@@ -30,6 +30,7 @@
 #include "Engine/Renderer/Camera.h"
 #include "Engine/Renderer/Primitives.h"
 #include "Engine/Renderer/Model.h"
+#include "Engine/Renderer/Lights.h"
 #include "Engine/Core/Paths.h"
 
 #include <glm/glm.hpp>
@@ -73,6 +74,12 @@ struct Entity {
 	float      spin = 0.0f, spinAngle = 0.0f;    // item pickups spin to this. (radians per second / current)
 	bool       nose = false;                     // small box on the front so I can see where it looks
 	float      flash = 0.0f;                     // seconds left of the "hit" white flash
+
+	// ---- light: anything can glow, the light follows the origin ---- //
+	bool       hasLight = false;                 // true = this entity is a light (even while switched off)
+	bool       lightOn  = true;
+	bool       lightShadows = true;              // false = shines through walls (cheaper, for fill lights)
+	PointLight light;                            // position is filled in from origin every frame
 
 	// ---- physics (monsters): origin follows body.position ---- //
 	bool usesBody = false;
@@ -121,6 +128,7 @@ struct EntityClass {
 	glm::vec3   color = glm::vec3(160.0f);       // 0..255. Editor colour and the default in-game colour
 	bool        drawn = true;                    // false = never drawn in game (spawn points, markers)
 	bool        hasAngle = false;                // gets an "angle" key
+	std::vector<std::pair<int, std::string>> flags;   // spawnflags bits shown as checkboxes in TrenchBroom: { 1, "Start off" }
 	std::vector<KeyDef> keys;
 	std::function<void(Entity&)> spawn;          // sets up callbacks / health / look. ------ May call sys->Remove(self)
 };
@@ -142,6 +150,7 @@ public:
 	int   kills = 0, monsters = 0;               // kills and total monsters count 
 	float hurtFlash = 0.0f;                      // seconds left, main can tint the screen red with it
 	std::map<std::string, std::string> worldFields;   // keys of worldspawn ("music", "message", etc...)
+	float WorldF(const std::string& k, float def) const { auto it = worldFields.find(k); if (it == worldFields.end()) return def; try { return std::stof(it->second); } catch (...) { return def; } }
 	float unitsPerMeter = 32.0f;                 // TrenchBroom units per meter ------ set by RegisterGameEntities / LoadMap
 
 	std::vector<std::unique_ptr<Entity>> entities;
@@ -164,7 +173,7 @@ public:
 		level = &lvl;
 
 		std::vector<MapEntity> raw;
-		if (!ParseMapFile(path, raw)) { std::cout << "Entities: could not read '" << path << "'" << std::endl; return false; }
+		if (!ParseMapFile(path, raw)) { Log::Error("Entities", "could not read '", path, "'"); return false; }
 
 		std::set<std::string> complained;
 		for (const MapEntity& m : raw) {
@@ -173,7 +182,7 @@ public:
 			const EntityClass* cls = FindClass(cn);
 			if (!cls) {
 				if (complained.insert(cn).second)
-					std::cout << "Entities: unknown classname '" << cn << "' (ignored" << (m.brushCount ? ", its brushes stay plain solid walls" : "") << ")" << std::endl;
+					Log::Warn("Entities", "unknown classname '", cn, "' (ignored", m.brushCount ? ", its brushes stay plain solid walls" : "", ")");
 				continue;
 			}
 
@@ -209,7 +218,7 @@ public:
 			if (cls && cls->spawn) cls->spawn(e);
 		}
 		Sweep();
-		std::cout << "Entities: " << entities.size() << " spawned from " << path << " (" << monsters << " monsters)" << std::endl;
+		Log::Info("Entities", entities.size(), " spawned from ", path, " (", monsters, " monsters)");
 		return true;
 	}
 
@@ -321,6 +330,46 @@ public:
 		}
 	}
 
+	// Every light that is on, for UploadLights. Returns how many light entities exist at all (on or off),
+	// so main can tell "this map has no lights" (use the old global light) from "all lights are off" (dark).
+	int CollectLights(std::vector<PointLight>& out) const {
+		int count = 0;
+		for (const auto& up : entities) {
+			const Entity& e = *up;
+			if (e.removed || !e.hasLight) continue;
+			count++;
+			if (!e.lightOn) continue;
+			PointLight l = e.light;
+			l.position = e.origin;
+			// the shadow is kept by this key: the map index survives Restart(), so dying does not redo every shadow
+			l.shadowKey = !e.lightShadows ? -1 : (e.mapIndex >= 0 ? e.mapIndex : 1000000 + e.id);
+			out.push_back(l);
+		}
+		return count;
+	}
+
+	// The sun, from worldspawn (ericw-tools keys):
+	//   _sunlight        brightness, 0 = no sun (255 = normal, like a light's "light")
+	//   _sunlight_color  color
+	//   _sun_mangle      "yaw pitch roll" of the way the light travels. pitch -90 = straight down
+	SunLight GetSun() const {
+		SunLight sun;
+		float value = WorldF("_sunlight", 0.0f);
+		if (value == 0.0f) return sun;
+		sun.enabled = true;
+		auto it = worldFields.find("_sunlight_color");
+		sun.color = ParseColor(it == worldFields.end() ? "255 255 255" : it->second) * (value / 255.0f);
+
+		glm::vec3 mangle(0.0f, -90.0f, 0.0f);
+		it = worldFields.find("_sun_mangle");
+		if (it != worldFields.end()) { std::istringstream in(it->second); in >> mangle.x >> mangle.y; }
+		float yaw = glm::radians(mangle.x), pitch = glm::radians(mangle.y);
+		// TrenchBroom (x, y, z up) -> game (x, z, -y), like MapToGame
+		glm::vec3 tb(std::cos(pitch) * std::cos(yaw), std::cos(pitch) * std::sin(yaw), std::sin(pitch));
+		sun.direction = glm::normalize(glm::vec3(tb.x, tb.z, -tb.y));
+		return sun;
+	}
+
 	// =============================== gameplay helpers =============================== //
 	// SUB_UseTargets: runs 'use' on every entity named like self.target.
 	void UseTargets(Entity& self, Entity* activator = nullptr) {
@@ -345,7 +394,7 @@ public:
 	}
 
 	void DamagePlayer(float amount) {
-		if (!player || amount <= 0.0f) return;
+		if (!player || amount <= 0.0f || player->godMode) return;   // god: console cheat
 		player->health -= amount; //I get damaged
 		hurtFlash = 0.3f;
 	}
@@ -405,6 +454,11 @@ public:
 		o << "@SolidClass = worldspawn : \"World\" [\n"
 		  << "\tmessage(string) : \"Level name\"\n"
 		  << "\tmusic(string) : \"Music (relative to assets/sounds/)\"\n"
+		  << "\t_minlight(integer) : \"Ambient light, 0-255 (only used when the map has lights or a sun)\" : 25\n"
+		  << "\t_anglescale(float) : \"How much the surface angle matters, 0-1 (Quake 0.5)\" : 0.5\n"
+		  << "\t_sunlight(integer) : \"Sun brightness, 0 = no sun\" : 0\n"
+		  << "\t_sunlight_color(color255) : \"Sun color\" : \"255 255 255\"\n"
+		  << "\t_sun_mangle(string) : \"Sun direction: yaw pitch roll (0 -90 0 = straight down)\" : \"0 -90 0\"\n"
 		  << "]\n\n";
 
 		for (const auto& kv : classes) {
@@ -421,15 +475,21 @@ public:
 			for (const KeyDef& k : c.keys) {
 				o << "\t" << k.name << "(" << k.type << ") : \"" << k.desc << "\"";
 				if (!k.def.empty()) {
-					if (k.type == "string") o << " : \"" << k.def << "\""; else o << " : " << k.def;
+					bool quoted = k.type == "string" || k.type == "color255" || k.type == "color1";
+					if (quoted) o << " : \"" << k.def << "\""; else o << " : " << k.def;
 				}
 				o << "\n";
+			}
+			if (!c.flags.empty()) {
+				o << "\tspawnflags(flags) =\n\t[\n";
+				for (const auto& f : c.flags) o << "\t\t" << f.first << " : \"" << f.second << "\" : 0\n";
+				o << "\t]\n";
 			}
 			o << "]\n\n";
 		}
 
 		std::ofstream out(file, std::ios::binary);
-		if (!out) { std::cout << "Entities: could not write '" << file << "'" << std::endl; return false; }
+		if (!out) { Log::Error("Entities", "could not write '", file, "'"); return false; }
 		out << o.str();
 		return true;
 	}
@@ -471,7 +531,7 @@ private:
 			b.max = glm::max(b.max, o.bounds.max);
 		}
 		if (names.empty()) {
-			std::cout << "Entities: " << e.classname << " (entity " << e.mapIndex << ") has no brushes in the .obj, " << "export the .obj again from the same map version (looked for '" << prefix << "*')" << std::endl;
+			Log::Warn("Entities", e.classname, " (entity ", e.mapIndex, ") has no brushes in the .obj, export the .obj again from the same map version (looked for '", prefix, "*')");
 			return false;
 		}
 		for (const std::string& n : names) lvl.SetType(n, cls.brushType);
@@ -484,7 +544,7 @@ private:
 		auto it = models.find(file);
 		if (it == models.end()) {
 			auto m = std::make_unique<Model>((Paths::Root() / "assets" / "models" / file).generic_string().c_str());
-			if (m->MeshCount() == 0) { std::cout << "Entities: could not load model '" << file << "', using a box" << std::endl; m.reset(); }
+			if (m->MeshCount() == 0) { Log::Warn("Entities", "could not load model '", file, "', using a box"); m.reset(); }
 			it = models.emplace(file, std::move(m)).first;
 		}
 		return it->second.get();
